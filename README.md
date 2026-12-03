@@ -26,7 +26,7 @@
 - `hotkey` — клавиша push-to-talk: `F1`–`F12`, `CapsLock`, `Insert`, `Home`, `PageUp`, `` ` ``, буквы, цифры…
 - `source_language` — язык речи: `ru`, `uk` или `""` (автоопределение).
 - `providers` — порядок сервисов. Если первый упал или кончился лимит, используется следующий.
-- `groq_llm_model` — `llama-3.3-70b-versatile` (лучше) или `llama-3.1-8b-instant` (быстрее).
+- `groq_llm_model` — `openai/gpt-oss-120b` (лучше) или `openai/gpt-oss-20b` (быстрее). Актуальный список: https://console.groq.com/docs/models
 - `autohide_seconds` — через сколько секунд скрывать окно (`0` — не скрывать).
 - `show_original` — показывать распознанную фразу мелким шрифтом.
 - `mic_device` — часть названия микрофона, если по умолчанию берётся не тот (например `"Blue Yeti"`).

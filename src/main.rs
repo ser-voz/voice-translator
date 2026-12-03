@@ -73,7 +73,7 @@ impl Default for Config {
             exit_hotkey: "Ctrl+Alt+Q".into(),
             source_language: "ru".into(),
             groq_stt_model: "whisper-large-v3-turbo".into(),
-            groq_llm_model: "llama-3.3-70b-versatile".into(),
+            groq_llm_model: "openai/gpt-oss-120b".into(),
             gemini_model: "gemini-flash-lite-latest".into(),
             temperature: 0.3,
             copy_to_clipboard: true,
@@ -103,8 +103,15 @@ fn config_path() -> PathBuf {
 fn load_config() -> (Config, bool) {
     let path = config_path();
     match std::fs::read_to_string(&path) {
-        Ok(s) => match serde_json::from_str(&s) {
-            Ok(c) => (c, false),
+        Ok(s) => match serde_json::from_str::<Config>(&s) {
+            Ok(mut c) => {
+                // Groq отключил Llama на бесплатном тарифе — переводим старые конфиги на новую модель
+                if c.groq_llm_model.starts_with("llama-") {
+                    c.groq_llm_model = Config::default().groq_llm_model;
+                    save_config(&c);
+                }
+                (c, false)
+            }
             Err(e) => {
                 log(&format!("config.json: {e}"));
                 (Config::default(), false)
@@ -339,15 +346,19 @@ impl Translator {
     }
 
     fn groq_llm(&self, text: &str) -> Result<String> {
-        let body = json!({
+        let mut body = json!({
             "model": self.cfg.groq_llm_model,
             "temperature": self.cfg.temperature,
-            "max_tokens": 200,
+            "max_tokens": 1024,
             "messages": [
                 {"role": "system", "content": self.prompt},
                 {"role": "user", "content": text},
             ],
         });
+        // gpt-oss — «думающая» модель: минимум рассуждений = быстрее ответ
+        if self.cfg.groq_llm_model.contains("gpt-oss") {
+            body["reasoning_effort"] = json!("low");
+        }
         let r = self
             .http
             .post("https://api.groq.com/openai/v1/chat/completions")
