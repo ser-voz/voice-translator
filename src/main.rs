@@ -92,7 +92,7 @@ fn main() {
             let n = Notifier { tx, ctx: cc.egui_ctx.clone() };
 
             let translator = Arc::new(translate::Translator::new(shared.clone()));
-            hotkeys::spawn_hotkeys(shared.clone(), rec, translator, n.clone());
+            hotkeys::spawn_hotkeys(shared.clone(), rec, translator.clone(), n.clone());
 
             if let Some(l) = listener {
                 let n = n.clone();
@@ -106,7 +106,7 @@ fn main() {
             }
 
             let tray = ui::make_tray(n.clone());
-            let mut app = ui::App::new(shared.clone(), rx, tray);
+            let mut app = ui::App::new(shared.clone(), rx, translator, n.clone(), tray);
             let hotkey = shared.cfg().hotkey;
             app.show(
                 &cc.egui_ctx,

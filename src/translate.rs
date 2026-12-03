@@ -1,11 +1,11 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::config::{log, Config, Shared};
+use crate::config::{log, Config, LimitInfo, Shared, LIMIT_LLM, LIMIT_STT};
 
 const WHISPER_JUNK: &[&str] = &[
     "продолжение следует", "субтитры", "dimatorzok", "спасибо за просмотр",
@@ -32,6 +32,43 @@ fn clean(s: &str) -> String {
 fn is_junk(s: &str) -> bool {
     let t = s.to_lowercase();
     !t.chars().any(|c| c.is_alphanumeric()) || WHISPER_JUNK.iter().any(|j| t.contains(j))
+}
+
+/// Длительность в формате Groq ("6h12m3.5s", "2m59.56s", "850ms") -> секунды.
+pub fn parse_duration(s: &str) -> Option<f64> {
+    let mut total = 0.0;
+    let mut num = String::new();
+    let mut chars = s.trim().chars().peekable();
+    let mut any = false;
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() || c == '.' {
+            num.push(c);
+            continue;
+        }
+        let v: f64 = num.parse().ok()?;
+        num.clear();
+        let mult = match c {
+            'h' => 3600.0,
+            'm' if chars.peek() == Some(&'s') => {
+                chars.next();
+                0.001
+            }
+            'm' => 60.0,
+            's' => 1.0,
+            _ => return None,
+        };
+        total += v * mult;
+        any = true;
+    }
+    if !num.is_empty() {
+        total += num.parse::<f64>().ok()?;
+        any = true;
+    }
+    any.then_some(total)
+}
+
+fn header_u64(r: &reqwest::blocking::Response, name: &str) -> Option<u64> {
+    r.headers().get(name)?.to_str().ok()?.trim().parse().ok()
 }
 
 fn check(r: reqwest::blocking::Response, name: &str) -> Result<Value> {
@@ -119,15 +156,49 @@ impl Translator {
             .bearer_auth(c.groq_api_key.trim())
             .multipart(form)
             .send()?;
+        self.record_limits(LIMIT_STT, &c.groq_stt_model, &r);
         let v = check(r, "Groq Whisper")?;
         Ok(v["text"].as_str().unwrap_or("").trim().to_string())
     }
 
+    /// Запоминаем остаток дневного лимита из заголовков ответа Groq.
+    fn record_limits(&self, slot: usize, model: &str, r: &reqwest::blocking::Response) {
+        let (Some(remaining), Some(limit)) = (
+            header_u64(r, "x-ratelimit-remaining-requests"),
+            header_u64(r, "x-ratelimit-limit-requests"),
+        ) else {
+            return;
+        };
+        let reset_secs = r
+            .headers()
+            .get("x-ratelimit-reset-requests")
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_duration)
+            .unwrap_or(0.0);
+        if let Ok(mut l) = self.shared.limits.lock() {
+            l[slot] = Some(LimitInfo { model: model.to_string(), remaining, limit, reset_secs, at: Instant::now() });
+        }
+    }
+
+    /// Кнопка «Обновить» в настройках: один крошечный запрос к модели перевода, чтобы узнать остаток.
+    pub fn refresh_limits(&self) -> Result<()> {
+        let c = self.shared.cfg();
+        if c.groq_api_key.trim().is_empty() {
+            bail!("нет ключа Groq");
+        }
+        self.groq_llm_raw(&c, "Reply with: ok", "ok", 16)?;
+        Ok(())
+    }
+
     fn groq_llm(&self, c: &Config, p: &str, text: &str) -> Result<String> {
+        self.groq_llm_raw(c, p, text, 1024)
+    }
+
+    fn groq_llm_raw(&self, c: &Config, p: &str, text: &str, max_tokens: u32) -> Result<String> {
         let mut body = json!({
             "model": c.groq_llm_model,
             "temperature": c.temperature,
-            "max_tokens": 1024,
+            "max_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": p},
                 {"role": "user", "content": text},
@@ -143,6 +214,7 @@ impl Translator {
             .bearer_auth(c.groq_api_key.trim())
             .json(&body)
             .send()?;
+        self.record_limits(LIMIT_LLM, &c.groq_llm_model, &r);
         let v = check(r, "Groq LLM")?;
         Ok(clean(v["choices"][0]["message"]["content"].as_str().unwrap_or("")))
     }

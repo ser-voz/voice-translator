@@ -2,6 +2,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, RwLock};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +31,9 @@ pub struct Config {
     pub opacity: f32,
     pub text_color: [u8; 3],
     pub bg_color: [u8; 3],
+    pub border_color: [u8; 3],
+    pub border_width: f32,
+    pub shadow: bool,
     pub mic_device: Option<String>,
     pub min_record_seconds: f32,
 }
@@ -57,18 +61,43 @@ impl Default for Config {
             opacity: 0.88,
             text_color: [255, 255, 255],
             bg_color: [20, 22, 26],
+            border_color: [91, 140, 255],
+            border_width: 1.5,
+            shadow: true,
             mic_device: None,
             min_record_seconds: 0.4,
         }
     }
 }
 
-/// Общее состояние для всех потоков: настройки, промпт и режим «назначить клавишу».
+/// Остаток дневного лимита Groq по одной модели (из заголовков ответа API).
+#[derive(Clone)]
+pub struct LimitInfo {
+    pub model: String,
+    pub remaining: u64,
+    pub limit: u64,
+    pub reset_secs: f64,
+    pub at: Instant,
+}
+
+impl LimitInfo {
+    /// Сколько секунд осталось до сброса на текущий момент.
+    pub fn reset_left(&self) -> f64 {
+        (self.reset_secs - self.at.elapsed().as_secs_f64()).max(0.0)
+    }
+}
+
+pub const LIMIT_STT: usize = 0;
+pub const LIMIT_LLM: usize = 1;
+
+/// Общее состояние для всех потоков: настройки, промпт, режим «назначить клавишу», лимиты.
 pub struct Shared {
     pub cfg: RwLock<Config>,
     pub prompt: RwLock<String>,
     pub capturing: AtomicBool,
     pub captured: Mutex<Option<String>>,
+    pub limits: Mutex<[Option<LimitInfo>; 2]>,
+    pub limits_busy: AtomicBool,
 }
 
 impl Shared {
@@ -78,7 +107,13 @@ impl Shared {
             prompt: RwLock::new(prompt),
             capturing: AtomicBool::new(false),
             captured: Mutex::new(None),
+            limits: Mutex::new([None, None]),
+            limits_busy: AtomicBool::new(false),
         }
+    }
+
+    pub fn limits(&self) -> [Option<LimitInfo>; 2] {
+        self.limits.lock().map(|l| l.clone()).unwrap_or_default()
     }
 
     pub fn cfg(&self) -> Config {

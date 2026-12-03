@@ -6,9 +6,35 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText, ViewportCommand, ViewportId};
 
 use crate::audio::input_device_names;
-use crate::config::{load_prompt, log, prompt_path, save_config, Config, Shared};
+use crate::config::{load_prompt, log, prompt_path, save_config, Config, LimitInfo, Shared, LIMIT_LLM, LIMIT_STT};
 use crate::hotkeys::{parse_trigger, Combo};
+use crate::translate::Translator;
 use crate::{Msg, Notifier};
+
+/// 22500 сек -> "6 ч 15 мин"
+fn human_secs(s: f64) -> String {
+    let s = s.round() as u64;
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h} ч {m} мин")
+    } else if m > 0 {
+        format!("{m} мин")
+    } else {
+        format!("{sec} с")
+    }
+}
+
+fn limit_text(l: &Option<LimitInfo>) -> (String, Color32) {
+    match l {
+        None => ("нет данных — появятся после первого перевода".into(), FG_SUB),
+        Some(l) => {
+            let color = if l.limit > 0 && l.remaining * 10 < l.limit { FG_ERROR } else { FG_OK };
+            let reset = l.reset_left();
+            let tail = if reset > 0.0 { format!(" · полный сброс через {}", human_secs(reset)) } else { String::new() };
+            (format!("осталось {} из {}{tail}", l.remaining, l.limit), color)
+        }
+    }
+}
 
 const FG_SUB: Color32 = Color32::from_rgb(139, 147, 161);
 const FG_STATUS: Color32 = Color32::from_rgb(245, 196, 81);
@@ -44,15 +70,25 @@ pub struct App {
     show_keys: bool,
     note: (String, Color32),
     mics: Vec<String>,
+    translator: Arc<Translator>,
+    notifier: Notifier,
     _tray: Option<tray_icon::TrayIcon>,
 }
 
 impl App {
-    pub fn new(shared: Arc<Shared>, rx: Receiver<Msg>, tray: Option<tray_icon::TrayIcon>) -> Self {
+    pub fn new(
+        shared: Arc<Shared>,
+        rx: Receiver<Msg>,
+        translator: Arc<Translator>,
+        notifier: Notifier,
+        tray: Option<tray_icon::TrayIcon>,
+    ) -> Self {
         let draft = shared.cfg();
         Self {
             shared,
             rx,
+            translator,
+            notifier,
             visible: false,
             recording: false,
             main: String::new(),
@@ -162,10 +198,30 @@ impl App {
             }
             let alpha = (look.opacity.clamp(0.2, 1.0) * 255.0) as u8;
             let [r, g, b] = look.bg_color;
+            let [br, bg, bb] = look.border_color;
             let fs = look.font_size;
+            let stroke = if look.border_width > 0.0 {
+                egui::Stroke::new(look.border_width, Color32::from_rgba_unmultiplied(br, bg, bb, 200))
+            } else {
+                egui::Stroke::NONE
+            };
+            let shadow = if look.shadow {
+                egui::epaint::Shadow {
+                    offset: egui::vec2(0.0, 3.0),
+                    blur: 12.0,
+                    spread: 1.0,
+                    color: Color32::from_black_alpha(170),
+                }
+            } else {
+                egui::epaint::Shadow::NONE
+            };
             let inner = egui::Frame::none()
                 .fill(Color32::from_rgba_unmultiplied(r, g, b, alpha))
+                .stroke(stroke)
+                .shadow(shadow)
                 .rounding(10.0)
+                // запас прозрачного места вокруг, чтобы тень не обрезалась краем окна
+                .outer_margin(egui::Margin::same(if look.shadow { 14.0 } else { 2.0 }))
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -184,7 +240,8 @@ impl App {
                     }
                 });
             let rect = inner.response.rect;
-            height = Some(rect.height());
+            // поля сверху и снизу одинаковые: max.y + min.y = полная высота с запасом под тень
+            height = Some(rect.max.y + rect.min.y);
             let resp = ui.interact(rect, egui::Id::new("overlay_drag"), egui::Sense::click_and_drag());
             drag_started = resp.drag_started();
             drag_stopped = resp.drag_stopped();
@@ -222,6 +279,10 @@ impl App {
         let mut test = false;
         let mut start_capture = false;
         let mut open_prompt = false;
+
+        let mut refresh = false;
+        let limits = self.shared.limits();
+        let limits_busy = self.shared.limits_busy.load(Ordering::SeqCst);
 
         let draft = &mut self.draft;
         let show_keys = &mut self.show_keys;
@@ -280,6 +341,36 @@ impl App {
                             ui.checkbox(show_keys, "Показать");
                             ui.hyperlink_to("Получить ключ Groq", "https://console.groq.com/keys");
                             ui.hyperlink_to("ключ Gemini", "https://aistudio.google.com/apikey");
+                        });
+
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.heading("Лимиты Groq на сегодня");
+                            let btn = if limits_busy { "Проверяю..." } else { "Обновить" };
+                            if ui
+                                .add_enabled(!limits_busy, egui::Button::new(btn))
+                                .on_hover_text("Делает один маленький запрос к модели перевода")
+                                .clicked()
+                            {
+                                refresh = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        egui::Grid::new("limits").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                            for (title, slot) in [("Распознавание речи", LIMIT_STT), ("Перевод", LIMIT_LLM)] {
+                                ui.label(title);
+                                let (text, color) = limit_text(&limits[slot]);
+                                let r = ui.label(RichText::new(text).color(color));
+                                if let Some(l) = &limits[slot] {
+                                    r.on_hover_text(format!("Модель: {}", l.model));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.hyperlink_to("Статистика Groq", "https://console.groq.com");
+                            ui.label(RichText::new("· остаток Gemini виден только в").color(FG_SUB));
+                            ui.hyperlink_to("AI Studio", "https://aistudio.google.com");
                         });
 
                         ui.separator();
@@ -366,6 +457,16 @@ impl App {
                             ui.label("Цвет фона");
                             ui.color_edit_button_srgb(&mut draft.bg_color);
                             ui.end_row();
+                            ui.label("Рамка");
+                            ui.horizontal(|ui| {
+                                ui.color_edit_button_srgb(&mut draft.border_color);
+                                ui.add(egui::Slider::new(&mut draft.border_width, 0.0..=5.0).text("толщина"))
+                                    .on_hover_text("0 — без рамки");
+                            });
+                            ui.end_row();
+                            ui.label("Тень");
+                            ui.checkbox(&mut draft.shadow, "");
+                            ui.end_row();
                             ui.label("Непрозрачность");
                             ui.add(egui::Slider::new(&mut draft.opacity, 0.2..=1.0));
                             ui.end_row();
@@ -396,6 +497,11 @@ impl App {
         if start_capture {
             self.shared.capturing.store(true, Ordering::SeqCst);
         }
+        if refresh {
+            self.refresh_limits();
+        }
+        // Обновляем обратный отсчёт до сброса лимитов, пока открыты настройки
+        ctx.request_repaint_after(Duration::from_secs(1));
         if open_prompt {
             let _ = std::process::Command::new("notepad").arg(prompt_path()).spawn();
             self.note = ("После правки prompt.txt сохрани файл и нажми «Сохранить» здесь.".into(), FG_SUB);
@@ -416,6 +522,26 @@ impl App {
             self.settings_open = false;
             self.shared.capturing.store(false, Ordering::SeqCst);
         }
+    }
+
+    fn refresh_limits(&mut self) {
+        if self.shared.cfg().groq_api_key.trim().is_empty() {
+            self.note = ("Сначала впиши и сохрани ключ Groq.".into(), FG_ERROR);
+            return;
+        }
+        self.shared.limits_busy.store(true, Ordering::SeqCst);
+        let (tr, n, shared) = (self.translator.clone(), self.notifier.clone(), self.shared.clone());
+        std::thread::spawn(move || {
+            let res = tr.refresh_limits();
+            shared.limits_busy.store(false, Ordering::SeqCst);
+            match res {
+                Ok(()) => n.send(Msg::Repaint),
+                Err(e) => {
+                    log(&format!("limits: {e:#}"));
+                    n.send(Msg::Error(format!("Лимиты: {e:#}")));
+                }
+            }
+        });
     }
 
     fn save_settings(&mut self) {
