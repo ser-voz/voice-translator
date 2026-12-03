@@ -28,11 +28,11 @@ fn human_secs(s: f64) -> String {
 fn limit_widget(ui: &mut egui::Ui, l: &Option<LimitInfo>) {
     match l {
         None => {
-            ui.label(RichText::new("нет данных — появятся после первого перевода").color(FG_SUB));
+            ui.label(RichText::new("нет данных — появятся после первого перевода").color(MUTED));
         }
         Some(l) => {
             let frac = if l.limit > 0 { l.remaining as f32 / l.limit as f32 } else { 0.0 };
-            let color = if frac < 0.1 { FG_ERROR } else if frac < 0.3 { FG_STATUS } else { ACCENT };
+            let color = if frac < 0.1 { L_ERR } else if frac < 0.3 { L_WARN } else { Color32::from_rgb(120, 160, 250) };
             ui.vertical(|ui| {
                 ui.add(
                     egui::ProgressBar::new(frac)
@@ -46,7 +46,7 @@ fn limit_widget(ui: &mut egui::Ui, l: &Option<LimitInfo>) {
                     ui.label(
                         RichText::new(format!("полностью восстановится через {}", human_secs(reset)))
                             .size(12.0)
-                            .color(FG_SUB),
+                            .color(MUTED),
                     );
                 }
             });
@@ -64,7 +64,7 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
         .inner_margin(egui::Margin::same(14.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(15.5).strong().color(Color32::from_rgb(214, 222, 238)));
+            ui.label(RichText::new(title).size(15.5).strong().color(TITLE));
             ui.add_space(8.0);
             add(ui);
         });
@@ -72,21 +72,22 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 /// Тёмная тема с акцентным цветом и скруглениями — только стили egui, без лишнего веса.
 pub fn apply_style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
+    let mut v = egui::Visuals::light();
     v.panel_fill = BG_PANEL;
     v.window_fill = BG_PANEL;
     v.extreme_bg_color = BG_FIELD;
-    v.faint_bg_color = BG_CARD;
-    v.hyperlink_color = Color32::from_rgb(125, 168, 255);
-    v.selection.bg_fill = Color32::from_rgb(58, 92, 170);
-    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    v.faint_bg_color = Color32::from_rgb(247, 248, 250);
+    v.hyperlink_color = Color32::from_rgb(40, 100, 220);
+    v.selection.bg_fill = Color32::from_rgb(196, 214, 255);
+    v.selection.stroke = egui::Stroke::new(1.0, TITLE);
     v.window_rounding = egui::Rounding::same(10.0);
     v.menu_rounding = egui::Rounding::same(8.0);
 
-    v.widgets.inactive.bg_fill = Color32::from_rgb(44, 48, 58);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 48, 58);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(56, 62, 75);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 62, 75);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(233, 236, 241);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(233, 236, 241);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER_CARD);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(222, 229, 242);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(222, 229, 242);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
     v.widgets.active.bg_fill = ACCENT;
     v.widgets.active.weak_bg_fill = ACCENT;
@@ -117,14 +118,19 @@ pub fn apply_style(ctx: &egui::Context) {
 const FG_SUB: Color32 = Color32::from_rgb(139, 147, 161);
 const FG_STATUS: Color32 = Color32::from_rgb(245, 196, 81);
 const FG_ERROR: Color32 = Color32::from_rgb(255, 107, 107);
-const FG_OK: Color32 = Color32::from_rgb(110, 200, 120);
 const REC_RED: Color32 = Color32::from_rgb(239, 68, 68);
-const ACCENT: Color32 = Color32::from_rgb(91, 140, 255);
-const BG_PANEL: Color32 = Color32::from_rgb(22, 24, 29);
-const BG_HEADER: Color32 = Color32::from_rgb(17, 19, 23);
-const BG_CARD: Color32 = Color32::from_rgb(30, 33, 40);
-const BG_FIELD: Color32 = Color32::from_rgb(16, 18, 22);
-const BORDER_CARD: Color32 = Color32::from_rgb(44, 48, 58);
+const ACCENT: Color32 = Color32::from_rgb(66, 118, 240);
+// светлая тема окна настроек
+const MUTED: Color32 = Color32::from_rgb(105, 112, 125);
+const TITLE: Color32 = Color32::from_rgb(28, 33, 43);
+const L_OK: Color32 = Color32::from_rgb(34, 140, 70);
+const L_WARN: Color32 = Color32::from_rgb(200, 125, 0);
+const L_ERR: Color32 = Color32::from_rgb(210, 45, 45);
+const BG_PANEL: Color32 = Color32::from_rgb(242, 244, 247);
+const BG_HEADER: Color32 = Color32::WHITE;
+const BG_CARD: Color32 = Color32::WHITE;
+const BG_FIELD: Color32 = Color32::WHITE;
+const BORDER_CARD: Color32 = Color32::from_rgb(221, 225, 232);
 
 fn root_cmd(ctx: &egui::Context, cmd: ViewportCommand) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, cmd);
@@ -228,7 +234,7 @@ impl App {
         }
         self.settings_open = true;
         self.draft = self.shared.cfg();
-        self.note = (String::new(), FG_SUB);
+        self.note = (String::new(), MUTED);
         self.mics = input_device_names();
     }
 
@@ -389,8 +395,8 @@ impl App {
                             ui.painter().circle_filled(rect.center(), 4.5, Color32::WHITE);
                             ui.add_space(4.0);
                             ui.vertical(|ui| {
-                                ui.label(RichText::new("Voice Translator").size(19.0).strong().color(Color32::WHITE));
-                                ui.label(RichText::new("Голос → английский текст поверх игры").size(12.5).color(FG_SUB));
+                                ui.label(RichText::new("Voice Translator").size(19.0).strong().color(TITLE));
+                                ui.label(RichText::new("Голос → английский текст").size(12.5).color(MUTED));
                             });
                         });
                     });
@@ -447,7 +453,7 @@ impl App {
                                     ui.checkbox(show_keys, "Показать");
                                     ui.add_space(8.0);
                                     ui.hyperlink_to("Получить ключ Groq", "https://console.groq.com/keys");
-                                    ui.label(RichText::new("·").color(FG_SUB));
+                                    ui.label(RichText::new("·").color(MUTED));
                                     ui.hyperlink_to("ключ Gemini", "https://aistudio.google.com/apikey");
                                 });
                             });
@@ -470,7 +476,7 @@ impl App {
                                         refresh = true;
                                     }
                                     ui.hyperlink_to("Статистика Groq", "https://console.groq.com");
-                                    ui.label(RichText::new("· Gemini —").color(FG_SUB));
+                                    ui.label(RichText::new("· Gemini —").color(MUTED));
                                     ui.hyperlink_to("AI Studio", "https://aistudio.google.com");
                                 });
                             });
@@ -478,12 +484,12 @@ impl App {
                             section(ui, "Управление", |ui| {
                                 egui::Grid::new("keys2").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
                                     ui.label("Говорить (зажать)");
-                                    let (label, fill) = if capturing {
-                                        ("Нажми клавишу или кнопку мыши...".to_string(), ACCENT)
+                                    let (label, fill, fg) = if capturing {
+                                        ("Нажми клавишу или кнопку мыши...".to_string(), ACCENT, Color32::WHITE)
                                     } else {
-                                        (draft.hotkey.clone(), BG_FIELD)
+                                        (draft.hotkey.clone(), BG_FIELD, TITLE)
                                     };
-                                    let btn = egui::Button::new(RichText::new(label).strong())
+                                    let btn = egui::Button::new(RichText::new(label).strong().color(fg))
                                         .fill(fill)
                                         .min_size(egui::vec2(140.0, 28.0));
                                     if ui.add(btn).on_hover_text("Нажми, затем нажми нужную клавишу").clicked() {
@@ -565,13 +571,13 @@ impl App {
                                     ui.label("Цвета");
                                     ui.horizontal(|ui| {
                                         ui.color_edit_button_srgb(&mut draft.text_color);
-                                        ui.label(RichText::new("текст").color(FG_SUB));
+                                        ui.label(RichText::new("текст").color(MUTED));
                                         ui.add_space(8.0);
                                         ui.color_edit_button_srgb(&mut draft.bg_color);
-                                        ui.label(RichText::new("фон").color(FG_SUB));
+                                        ui.label(RichText::new("фон").color(MUTED));
                                         ui.add_space(8.0);
                                         ui.color_edit_button_srgb(&mut draft.border_color);
-                                        ui.label(RichText::new("рамка").color(FG_SUB));
+                                        ui.label(RichText::new("рамка").color(MUTED));
                                     });
                                     ui.end_row();
                                     ui.label("Рамка");
@@ -599,7 +605,7 @@ impl App {
                                 ui.label(
                                     RichText::new("Окно можно перетащить мышкой. Правый клик — скрыть.")
                                         .size(12.5)
-                                        .color(FG_SUB),
+                                        .color(MUTED),
                                 );
                             });
                             ui.add_space(8.0);
@@ -622,7 +628,7 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(1));
         if open_prompt {
             let _ = std::process::Command::new("notepad").arg(prompt_path()).spawn();
-            self.note = ("После правки prompt.txt сохрани файл и нажми «Сохранить» здесь.".into(), FG_SUB);
+            self.note = ("После правки prompt.txt сохрани файл и нажми «Сохранить» здесь.".into(), MUTED);
         }
         if open_folder {
             let _ = std::process::Command::new("explorer").arg(app_dir()).spawn();
@@ -647,7 +653,7 @@ impl App {
 
     fn refresh_limits(&mut self) {
         if self.shared.cfg().groq_api_key.trim().is_empty() {
-            self.note = ("Сначала впиши и сохрани ключ Groq.".into(), FG_ERROR);
+            self.note = ("Сначала впиши и сохрани ключ Groq.".into(), L_ERR);
             return;
         }
         self.shared.limits_busy.store(true, Ordering::SeqCst);
@@ -668,12 +674,12 @@ impl App {
     fn save_settings(&mut self) {
         let d = &self.draft;
         if parse_trigger(&d.hotkey).is_none() {
-            self.note = (format!("Неизвестная клавиша «{}»", d.hotkey), FG_ERROR);
+            self.note = (format!("Неизвестная клавиша «{}»", d.hotkey), L_ERR);
             return;
         }
         for (name, v) in [("Повторить", &d.repeat_hotkey), ("Выход", &d.exit_hotkey)] {
             if !v.trim().is_empty() && Combo::parse(v).is_none() {
-                self.note = (format!("{name}: не понял сочетание «{v}» (пример: F9, Ctrl+Alt+Q)"), FG_ERROR);
+                self.note = (format!("{name}: не понял сочетание «{v}» (пример: F9, Ctrl+Alt+Q)"), L_ERR);
                 return;
             }
         }
@@ -688,9 +694,9 @@ impl App {
             *p = load_prompt();
         }
         self.note = if mic_changed {
-            ("Сохранено. Новый микрофон заработает после перезапуска программы.".into(), FG_STATUS)
+            ("Сохранено. Новый микрофон заработает после перезапуска программы.".into(), L_WARN)
         } else {
-            ("Сохранено.".into(), FG_OK)
+            ("Сохранено.".into(), L_OK)
         };
     }
 }
