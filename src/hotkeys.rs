@@ -202,8 +202,9 @@ pub fn spawn_hotkeys(shared: Arc<Shared>, rec: Rec, tr: Arc<Translator>, n: Noti
                         return;
                     }
                     n.send(Msg::Working);
-                    let (tr, n2, sr, copy) = (tr.clone(), n.clone(), rec.sr, cfg.copy_to_clipboard);
-                    std::thread::spawn(move || work(samples, sr, &tr, &n2, copy));
+                    let (tr, n2, sr) = (tr.clone(), n.clone(), rec.sr);
+                    let (copy, log_tr) = (cfg.copy_to_clipboard, cfg.log_translations);
+                    std::thread::spawn(move || work(samples, sr, &tr, &n2, copy, log_tr));
                 }
                 return;
             }
@@ -222,7 +223,7 @@ pub fn spawn_hotkeys(shared: Arc<Shared>, rec: Rec, tr: Arc<Translator>, n: Noti
     });
 }
 
-fn work(samples: Vec<f32>, sr: u32, tr: &Translator, n: &Notifier, copy: bool) {
+fn work(samples: Vec<f32>, sr: u32, tr: &Translator, n: &Notifier, copy: bool, log_tr: bool) {
     let t0 = Instant::now();
     match wav_bytes(&samples, sr).and_then(|w| tr.translate_audio(&w)) {
         Ok((original, t, provider)) if !t.is_empty() => {
@@ -231,7 +232,9 @@ fn work(samples: Vec<f32>, sr: u32, tr: &Translator, n: &Notifier, copy: bool) {
                     log(&format!("clipboard: {e}"));
                 }
             }
-            log(&format!("[{provider}] {original} -> {t}"));
+            if log_tr {
+                log(&format!("[{provider}] {original} -> {t}"));
+            }
             n.send(Msg::Result { tr: t, original, provider, secs: t0.elapsed().as_secs_f32() });
         }
         Ok(_) => n.send(Msg::Error("Не расслышал, попробуй ещё раз".into())),

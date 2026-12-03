@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText, ViewportCommand, ViewportId};
 
 use crate::audio::input_device_names;
-use crate::config::{load_prompt, log, prompt_path, save_config, Config, LimitInfo, Shared, LIMIT_LLM, LIMIT_STT};
+use crate::config::{app_dir, load_prompt, log, prompt_path, save_config, Config, LimitInfo, Shared, LIMIT_LLM, LIMIT_STT};
 use crate::hotkeys::{parse_trigger, Combo};
 use crate::translate::Translator;
 use crate::{Msg, Notifier};
@@ -24,16 +24,94 @@ fn human_secs(s: f64) -> String {
     }
 }
 
-fn limit_text(l: &Option<LimitInfo>) -> (String, Color32) {
+/// Полоска остатка лимита + время до сброса.
+fn limit_widget(ui: &mut egui::Ui, l: &Option<LimitInfo>) {
     match l {
-        None => ("нет данных — появятся после первого перевода".into(), FG_SUB),
+        None => {
+            ui.label(RichText::new("нет данных — появятся после первого перевода").color(FG_SUB));
+        }
         Some(l) => {
-            let color = if l.limit > 0 && l.remaining * 10 < l.limit { FG_ERROR } else { FG_OK };
-            let reset = l.reset_left();
-            let tail = if reset > 0.0 { format!(" · полный сброс через {}", human_secs(reset)) } else { String::new() };
-            (format!("осталось {} из {}{tail}", l.remaining, l.limit), color)
+            let frac = if l.limit > 0 { l.remaining as f32 / l.limit as f32 } else { 0.0 };
+            let color = if frac < 0.1 { FG_ERROR } else if frac < 0.3 { FG_STATUS } else { ACCENT };
+            ui.vertical(|ui| {
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .desired_width(260.0)
+                        .fill(color)
+                        .text(format!("{} из {}", l.remaining, l.limit)),
+                )
+                .on_hover_text(format!("Модель: {}", l.model));
+                let reset = l.reset_left();
+                if reset > 0.0 {
+                    ui.label(
+                        RichText::new(format!("полностью восстановится через {}", human_secs(reset)))
+                            .size(12.0)
+                            .color(FG_SUB),
+                    );
+                }
+            });
         }
     }
+}
+
+/// Блок настроек в виде карточки с заголовком.
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    egui::Frame::none()
+        .fill(BG_CARD)
+        .stroke(egui::Stroke::new(1.0, BORDER_CARD))
+        .rounding(10.0)
+        .inner_margin(egui::Margin::same(14.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(15.5).strong().color(Color32::from_rgb(214, 222, 238)));
+            ui.add_space(8.0);
+            add(ui);
+        });
+}
+
+/// Тёмная тема с акцентным цветом и скруглениями — только стили egui, без лишнего веса.
+pub fn apply_style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG_PANEL;
+    v.window_fill = BG_PANEL;
+    v.extreme_bg_color = BG_FIELD;
+    v.faint_bg_color = BG_CARD;
+    v.hyperlink_color = Color32::from_rgb(125, 168, 255);
+    v.selection.bg_fill = Color32::from_rgb(58, 92, 170);
+    v.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
+    v.window_rounding = egui::Rounding::same(10.0);
+    v.menu_rounding = egui::Rounding::same(8.0);
+
+    v.widgets.inactive.bg_fill = Color32::from_rgb(44, 48, 58);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 48, 58);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(56, 62, 75);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(56, 62, 75);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.widgets.active.bg_fill = ACCENT;
+    v.widgets.active.weak_bg_fill = ACCENT;
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.rounding = egui::Rounding::same(6.0);
+    }
+    ctx.set_visuals(v);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.slider_width = 200.0;
+    use egui::{FontId, TextStyle};
+    style.text_styles.insert(TextStyle::Body, FontId::proportional(14.5));
+    style.text_styles.insert(TextStyle::Button, FontId::proportional(14.5));
+    style.text_styles.insert(TextStyle::Heading, FontId::proportional(18.0));
+    style.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+    ctx.set_style(style);
 }
 
 const FG_SUB: Color32 = Color32::from_rgb(139, 147, 161);
@@ -41,6 +119,12 @@ const FG_STATUS: Color32 = Color32::from_rgb(245, 196, 81);
 const FG_ERROR: Color32 = Color32::from_rgb(255, 107, 107);
 const FG_OK: Color32 = Color32::from_rgb(110, 200, 120);
 const REC_RED: Color32 = Color32::from_rgb(239, 68, 68);
+const ACCENT: Color32 = Color32::from_rgb(91, 140, 255);
+const BG_PANEL: Color32 = Color32::from_rgb(22, 24, 29);
+const BG_HEADER: Color32 = Color32::from_rgb(17, 19, 23);
+const BG_CARD: Color32 = Color32::from_rgb(30, 33, 40);
+const BG_FIELD: Color32 = Color32::from_rgb(16, 18, 22);
+const BORDER_CARD: Color32 = Color32::from_rgb(44, 48, 58);
 
 fn root_cmd(ctx: &egui::Context, cmd: ViewportCommand) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, cmd);
@@ -279,7 +363,7 @@ impl App {
         let mut test = false;
         let mut start_capture = false;
         let mut open_prompt = false;
-
+        let mut open_folder = false;
         let mut refresh = false;
         let limits = self.shared.limits();
         let limits_busy = self.shared.limits_busy.load(Ordering::SeqCst);
@@ -293,200 +377,234 @@ impl App {
             settings_id(),
             egui::ViewportBuilder::default()
                 .with_title("Voice Translator — настройки")
-                .with_inner_size([520.0, 700.0])
-                .with_min_inner_size([420.0, 400.0]),
+                .with_inner_size([560.0, 760.0])
+                .with_min_inner_size([460.0, 420.0]),
             |ctx, _class| {
-                egui::TopBottomPanel::bottom("settings_buttons").show(ctx, |ui| {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(RichText::new("  Сохранить  ").strong()).clicked() {
-                            save = true;
-                        }
-                        if ui.button("Показать пример").clicked() {
-                            test = true;
-                        }
-                        if ui.button("Закрыть").clicked() {
-                            close = true;
+                egui::TopBottomPanel::top("settings_header")
+                    .frame(egui::Frame::none().fill(BG_HEADER).inner_margin(egui::Margin::symmetric(18.0, 14.0)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 12.0, ACCENT);
+                            ui.painter().circle_filled(rect.center(), 4.5, Color32::WHITE);
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Voice Translator").size(19.0).strong().color(Color32::WHITE));
+                                ui.label(RichText::new("Голос → английский текст поверх игры").size(12.5).color(FG_SUB));
+                            });
+                        });
+                    });
+
+                egui::TopBottomPanel::bottom("settings_buttons")
+                    .frame(egui::Frame::none().fill(BG_HEADER).inner_margin(egui::Margin::symmetric(18.0, 12.0)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            let save_btn = egui::Button::new(RichText::new("Сохранить").strong().color(Color32::WHITE))
+                                .fill(ACCENT)
+                                .min_size(egui::vec2(120.0, 32.0));
+                            if ui.add(save_btn).clicked() {
+                                save = true;
+                            }
+                            if ui.add(egui::Button::new("Показать пример").min_size(egui::vec2(0.0, 32.0))).clicked() {
+                                test = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::Button::new("Закрыть").min_size(egui::vec2(0.0, 32.0))).clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                        if !note.0.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(&note.0).color(note.1));
                         }
                     });
-                    if !note.0.is_empty() {
-                        ui.label(RichText::new(&note.0).color(note.1));
-                    }
-                    ui.add_space(8.0);
-                });
 
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.heading("API-ключи");
-                        ui.add_space(4.0);
-                        egui::Grid::new("keys").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            ui.label("Groq");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut draft.groq_api_key)
-                                    .password(!*show_keys)
-                                    .hint_text("gsk_...")
-                                    .desired_width(320.0),
-                            );
-                            ui.end_row();
-                            ui.label("Gemini (запасной)");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut draft.gemini_api_key)
-                                    .password(!*show_keys)
-                                    .hint_text("необязательно")
-                                    .desired_width(320.0),
-                            );
-                            ui.end_row();
-                        });
-                        ui.horizontal(|ui| {
-                            ui.checkbox(show_keys, "Показать");
-                            ui.hyperlink_to("Получить ключ Groq", "https://console.groq.com/keys");
-                            ui.hyperlink_to("ключ Gemini", "https://aistudio.google.com/apikey");
-                        });
-
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.heading("Лимиты Groq на сегодня");
-                            let btn = if limits_busy { "Проверяю..." } else { "Обновить" };
-                            if ui
-                                .add_enabled(!limits_busy, egui::Button::new(btn))
-                                .on_hover_text("Делает один маленький запрос к модели перевода")
-                                .clicked()
-                            {
-                                refresh = true;
-                            }
-                        });
-                        ui.add_space(4.0);
-                        egui::Grid::new("limits").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                            for (title, slot) in [("Распознавание речи", LIMIT_STT), ("Перевод", LIMIT_LLM)] {
-                                ui.label(title);
-                                let (text, color) = limit_text(&limits[slot]);
-                                let r = ui.label(RichText::new(text).color(color));
-                                if let Some(l) = &limits[slot] {
-                                    r.on_hover_text(format!("Модель: {}", l.model));
-                                }
-                                ui.end_row();
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.hyperlink_to("Статистика Groq", "https://console.groq.com");
-                            ui.label(RichText::new("· остаток Gemini виден только в").color(FG_SUB));
-                            ui.hyperlink_to("AI Studio", "https://aistudio.google.com");
-                        });
-
-                        ui.separator();
-                        ui.heading("Управление");
-                        ui.add_space(4.0);
-                        egui::Grid::new("keys2").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            ui.label("Говорить (зажать)");
-                            let label = if capturing {
-                                "Нажми клавишу или боковую кнопку мыши...".to_string()
-                            } else {
-                                draft.hotkey.clone()
-                            };
-                            if ui.button(label).on_hover_text("Нажми и затем нажми нужную клавишу").clicked() {
-                                start_capture = true;
-                            }
-                            ui.end_row();
-                            ui.label("Повторить перевод");
-                            ui.add(egui::TextEdit::singleline(&mut draft.repeat_hotkey).desired_width(160.0));
-                            ui.end_row();
-                            ui.label("Выход");
-                            ui.add(egui::TextEdit::singleline(&mut draft.exit_hotkey).desired_width(160.0));
-                            ui.end_row();
-                        });
-
-                        ui.separator();
-                        ui.heading("Перевод");
-                        ui.add_space(4.0);
-                        egui::Grid::new("tr").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            ui.label("Язык речи");
-                            let lang = match draft.source_language.as_str() {
-                                "ru" => "Русский",
-                                "uk" => "Українська",
-                                "" => "Автоопределение",
-                                other => other,
-                            }
-                            .to_string();
-                            egui::ComboBox::new("lang", "").selected_text(lang).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut draft.source_language, "ru".to_string(), "Русский");
-                                ui.selectable_value(&mut draft.source_language, "uk".to_string(), "Українська");
-                                ui.selectable_value(&mut draft.source_language, String::new(), "Автоопределение");
-                            });
-                            ui.end_row();
-
-                            ui.label("Микрофон");
-                            let mic = draft.mic_device.clone().unwrap_or_else(|| "По умолчанию".into());
-                            egui::ComboBox::new("mic", "").selected_text(mic).width(320.0).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut draft.mic_device, None, "По умолчанию");
-                                for name in mics {
-                                    ui.selectable_value(&mut draft.mic_device, Some(name.clone()), name.as_str());
-                                }
-                            });
-                            ui.end_row();
-
-                            ui.label("Модель Groq");
-                            egui::ComboBox::new("model", "")
-                                .selected_text(draft.groq_llm_model.clone())
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut draft.groq_llm_model,
-                                        "openai/gpt-oss-120b".to_string(),
-                                        "openai/gpt-oss-120b (точнее)",
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::none().fill(BG_PANEL).inner_margin(egui::Margin::symmetric(14.0, 6.0)))
+                    .show(ctx, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            section(ui, "API-ключи", |ui| {
+                                egui::Grid::new("keys").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                                    ui.label("Groq");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.groq_api_key)
+                                            .password(!*show_keys)
+                                            .hint_text("gsk_...")
+                                            .desired_width(f32::INFINITY),
                                     );
-                                    ui.selectable_value(
-                                        &mut draft.groq_llm_model,
-                                        "openai/gpt-oss-20b".to_string(),
-                                        "openai/gpt-oss-20b (быстрее)",
+                                    ui.end_row();
+                                    ui.label("Gemini");
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut draft.gemini_api_key)
+                                            .password(!*show_keys)
+                                            .hint_text("запасной, необязательно")
+                                            .desired_width(f32::INFINITY),
                                     );
+                                    ui.end_row();
                                 });
-                            ui.end_row();
-                        });
-                        ui.checkbox(&mut draft.copy_to_clipboard, "Копировать перевод в буфер обмена");
-                        ui.checkbox(&mut draft.show_original, "Показывать распознанную фразу");
-                        if ui.button("Стиль перевода (prompt.txt)...").clicked() {
-                            open_prompt = true;
-                        }
-
-                        ui.separator();
-                        ui.heading("Окно перевода");
-                        ui.add_space(4.0);
-                        egui::Grid::new("look").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            ui.label("Цвет текста");
-                            ui.color_edit_button_srgb(&mut draft.text_color);
-                            ui.end_row();
-                            ui.label("Цвет фона");
-                            ui.color_edit_button_srgb(&mut draft.bg_color);
-                            ui.end_row();
-                            ui.label("Рамка");
-                            ui.horizontal(|ui| {
-                                ui.color_edit_button_srgb(&mut draft.border_color);
-                                ui.add(egui::Slider::new(&mut draft.border_width, 0.0..=5.0).text("толщина"))
-                                    .on_hover_text("0 — без рамки");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(show_keys, "Показать");
+                                    ui.add_space(8.0);
+                                    ui.hyperlink_to("Получить ключ Groq", "https://console.groq.com/keys");
+                                    ui.label(RichText::new("·").color(FG_SUB));
+                                    ui.hyperlink_to("ключ Gemini", "https://aistudio.google.com/apikey");
+                                });
                             });
-                            ui.end_row();
-                            ui.label("Тень");
-                            ui.checkbox(&mut draft.shadow, "");
-                            ui.end_row();
-                            ui.label("Непрозрачность");
-                            ui.add(egui::Slider::new(&mut draft.opacity, 0.2..=1.0));
-                            ui.end_row();
-                            ui.label("Размер шрифта");
-                            ui.add(egui::Slider::new(&mut draft.font_size, 12.0..=48.0));
-                            ui.end_row();
-                            ui.label("Ширина");
-                            ui.add(egui::Slider::new(&mut draft.width, 300.0..=1600.0));
-                            ui.end_row();
-                            ui.label("Скрывать через, сек");
-                            ui.add(egui::Slider::new(&mut draft.autohide_seconds, 0.0..=60.0))
-                                .on_hover_text("0 — не скрывать");
-                            ui.end_row();
+
+                            section(ui, "Лимиты Groq на сегодня", |ui| {
+                                egui::Grid::new("limits").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                                    for (title, slot) in [("Распознавание", LIMIT_STT), ("Перевод", LIMIT_LLM)] {
+                                        ui.label(title);
+                                        limit_widget(ui, &limits[slot]);
+                                        ui.end_row();
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    let btn = if limits_busy { "Проверяю..." } else { "Обновить" };
+                                    if ui
+                                        .add_enabled(!limits_busy, egui::Button::new(btn))
+                                        .on_hover_text("Делает один маленький запрос к модели перевода")
+                                        .clicked()
+                                    {
+                                        refresh = true;
+                                    }
+                                    ui.hyperlink_to("Статистика Groq", "https://console.groq.com");
+                                    ui.label(RichText::new("· Gemini —").color(FG_SUB));
+                                    ui.hyperlink_to("AI Studio", "https://aistudio.google.com");
+                                });
+                            });
+
+                            section(ui, "Управление", |ui| {
+                                egui::Grid::new("keys2").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                                    ui.label("Говорить (зажать)");
+                                    let (label, fill) = if capturing {
+                                        ("Нажми клавишу или кнопку мыши...".to_string(), ACCENT)
+                                    } else {
+                                        (draft.hotkey.clone(), BG_FIELD)
+                                    };
+                                    let btn = egui::Button::new(RichText::new(label).strong())
+                                        .fill(fill)
+                                        .min_size(egui::vec2(140.0, 28.0));
+                                    if ui.add(btn).on_hover_text("Нажми, затем нажми нужную клавишу").clicked() {
+                                        start_capture = true;
+                                    }
+                                    ui.end_row();
+                                    ui.label("Повторить перевод");
+                                    ui.add(egui::TextEdit::singleline(&mut draft.repeat_hotkey).desired_width(160.0));
+                                    ui.end_row();
+                                    ui.label("Выход");
+                                    ui.add(egui::TextEdit::singleline(&mut draft.exit_hotkey).desired_width(160.0));
+                                    ui.end_row();
+                                });
+                            });
+
+                            section(ui, "Перевод", |ui| {
+                                egui::Grid::new("tr").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                                    ui.label("Язык речи");
+                                    let lang = match draft.source_language.as_str() {
+                                        "ru" => "Русский",
+                                        "uk" => "Українська",
+                                        "" => "Автоопределение",
+                                        other => other,
+                                    }
+                                    .to_string();
+                                    egui::ComboBox::new("lang", "").selected_text(lang).width(220.0).show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut draft.source_language, "ru".to_string(), "Русский");
+                                        ui.selectable_value(&mut draft.source_language, "uk".to_string(), "Українська");
+                                        ui.selectable_value(&mut draft.source_language, String::new(), "Автоопределение");
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Микрофон");
+                                    let mic = draft.mic_device.clone().unwrap_or_else(|| "По умолчанию".into());
+                                    egui::ComboBox::new("mic", "").selected_text(mic).width(300.0).show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut draft.mic_device, None, "По умолчанию");
+                                        for name in mics {
+                                            ui.selectable_value(&mut draft.mic_device, Some(name.clone()), name.as_str());
+                                        }
+                                    });
+                                    ui.end_row();
+
+                                    ui.label("Модель");
+                                    egui::ComboBox::new("model", "")
+                                        .selected_text(draft.groq_llm_model.clone())
+                                        .width(220.0)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut draft.groq_llm_model,
+                                                "openai/gpt-oss-120b".to_string(),
+                                                "openai/gpt-oss-120b (точнее)",
+                                            );
+                                            ui.selectable_value(
+                                                &mut draft.groq_llm_model,
+                                                "openai/gpt-oss-20b".to_string(),
+                                                "openai/gpt-oss-20b (быстрее)",
+                                            );
+                                        });
+                                    ui.end_row();
+                                });
+                                ui.add_space(4.0);
+                                ui.checkbox(&mut draft.copy_to_clipboard, "Копировать перевод в буфер обмена");
+                                ui.checkbox(&mut draft.show_original, "Показывать распознанную фразу");
+                                ui.checkbox(&mut draft.log_translations, "Записывать переводы в лог (translator.log)")
+                                    .on_hover_text("Ошибки пишутся всегда. Лог сам обрезается после 1 МБ.");
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Стиль перевода (prompt.txt)").clicked() {
+                                        open_prompt = true;
+                                    }
+                                    if ui.button("Открыть папку программы").clicked() {
+                                        open_folder = true;
+                                    }
+                                });
+                            });
+
+                            section(ui, "Окно перевода", |ui| {
+                                egui::Grid::new("look").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                                    ui.label("Цвета");
+                                    ui.horizontal(|ui| {
+                                        ui.color_edit_button_srgb(&mut draft.text_color);
+                                        ui.label(RichText::new("текст").color(FG_SUB));
+                                        ui.add_space(8.0);
+                                        ui.color_edit_button_srgb(&mut draft.bg_color);
+                                        ui.label(RichText::new("фон").color(FG_SUB));
+                                        ui.add_space(8.0);
+                                        ui.color_edit_button_srgb(&mut draft.border_color);
+                                        ui.label(RichText::new("рамка").color(FG_SUB));
+                                    });
+                                    ui.end_row();
+                                    ui.label("Рамка");
+                                    ui.add(egui::Slider::new(&mut draft.border_width, 0.0..=5.0).suffix(" px"))
+                                        .on_hover_text("0 — без рамки");
+                                    ui.end_row();
+                                    ui.label("Тень");
+                                    ui.checkbox(&mut draft.shadow, "");
+                                    ui.end_row();
+                                    ui.label("Непрозрачность");
+                                    ui.add(egui::Slider::new(&mut draft.opacity, 0.2..=1.0));
+                                    ui.end_row();
+                                    ui.label("Размер шрифта");
+                                    ui.add(egui::Slider::new(&mut draft.font_size, 12.0..=48.0));
+                                    ui.end_row();
+                                    ui.label("Ширина");
+                                    ui.add(egui::Slider::new(&mut draft.width, 300.0..=1600.0).suffix(" px"));
+                                    ui.end_row();
+                                    ui.label("Скрывать через");
+                                    ui.add(egui::Slider::new(&mut draft.autohide_seconds, 0.0..=60.0).suffix(" с"))
+                                        .on_hover_text("0 — не скрывать");
+                                    ui.end_row();
+                                });
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new("Окно можно перетащить мышкой. Правый клик — скрыть.")
+                                        .size(12.5)
+                                        .color(FG_SUB),
+                                );
+                            });
+                            ui.add_space(8.0);
                         });
-                        ui.label(
-                            RichText::new("Окно перевода можно перетащить мышкой. Правый клик — скрыть.")
-                                .color(FG_SUB),
-                        );
                     });
-                });
 
                 if ctx.input(|i| i.viewport().close_requested()) {
                     close = true;
@@ -505,6 +623,9 @@ impl App {
         if open_prompt {
             let _ = std::process::Command::new("notepad").arg(prompt_path()).spawn();
             self.note = ("После правки prompt.txt сохрани файл и нажми «Сохранить» здесь.".into(), FG_SUB);
+        }
+        if open_folder {
+            let _ = std::process::Command::new("explorer").arg(app_dir()).spawn();
         }
         if save {
             self.save_settings();

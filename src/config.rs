@@ -36,6 +36,7 @@ pub struct Config {
     pub shadow: bool,
     pub mic_device: Option<String>,
     pub min_record_seconds: f32,
+    pub log_translations: bool,
 }
 
 impl Default for Config {
@@ -66,6 +67,7 @@ impl Default for Config {
             shadow: true,
             mic_device: None,
             min_record_seconds: 0.4,
+            log_translations: false,
         }
     }
 }
@@ -190,13 +192,20 @@ pub fn load_prompt() -> String {
     }
 }
 
+const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
 pub fn log(msg: &str) {
     eprintln!("{msg}");
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(app_dir().join("translator.log"))
-    {
+    let path = app_dir().join("translator.log");
+    // Лог больше 1 МБ — оставляем только свежую половину
+    if std::fs::metadata(&path).map(|m| m.len() > LOG_MAX_BYTES).unwrap_or(false) {
+        if let Ok(old) = std::fs::read(&path) {
+            let half = &old[old.len() / 2..];
+            let start = half.iter().position(|&b| b == b'\n').map(|i| i + 1).unwrap_or(0);
+            let _ = std::fs::write(&path, &half[start..]);
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{msg}");
     }
 }

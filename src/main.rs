@@ -88,6 +88,7 @@ fn main() {
         "Voice Translator",
         options,
         Box::new(move |cc| {
+            ui::apply_style(&cc.egui_ctx);
             let (tx, rx) = channel();
             let n = Notifier { tx, ctx: cc.egui_ctx.clone() };
 
